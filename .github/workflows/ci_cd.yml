@@ -49,10 +49,51 @@ jobs:
           retention-days: 14
 
       - name: Deploy APK to Firebase App Distribution
-        uses: wzieba/Firebase-Distribution-Github-Action@v1
-        with:
-          appId: ${{ secrets.FIREBASE_APP_ID }}
-          serviceCredentialsFileContent: ${{ secrets.FIREBASE_CREDENTIAL_FILE_CONTENT }}
-          groups: testers
-          file: build/app/outputs/flutter-apk/app-release.apk
-          releaseNotes: "SSW3401 Lab 1 automated release from commit ${{ github.sha }}"
+        env:
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_CREDS_CONTENT: ${{ secrets.FIREBASE_CREDENTIAL_FILE_CONTENT }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          app_id = os.environ.get("FIREBASE_APP_ID", "").strip()
+          raw = os.environ.get("FIREBASE_CREDS_CONTENT", "").strip()
+
+          if not app_id:
+              print("ERROR: FIREBASE_APP_ID secret is empty.")
+              sys.exit(1)
+          if not raw:
+              print("ERROR: FIREBASE_CREDENTIAL_FILE_CONTENT secret is empty.")
+              sys.exit(1)
+
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError as e:
+              print(f"ERROR: FIREBASE_CREDENTIAL_FILE_CONTENT is not valid JSON ({e.msg} at line {e.lineno}, col {e.colno}).")
+              print("Make sure you pasted the entire raw .json file content (from '{' to '}'), not the file path or rich-text quotes.")
+              sys.exit(1)
+
+          missing = [k for k in ("type", "project_id", "private_key", "client_email") if k not in data]
+          if missing:
+              print(f"ERROR: Service account JSON is missing required keys: {missing}")
+              sys.exit(1)
+
+          if data.get("type") != "service_account":
+              print(f"ERROR: Expected type='service_account', got '{data.get('type')}'.")
+              sys.exit(1)
+
+          with open("/tmp/firebase_creds.json", "w", encoding="utf-8") as f:
+              json.dump(data, f)
+          print(f"Validated Firebase service account JSON for project: {data.get('project_id')}")
+          PY
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/firebase_creds.json
+          npx --yes firebase-tools appdistribution:distribute build/app/outputs/flutter-apk/app-release.apk \
+            --app "$FIREBASE_APP_ID" \
+            --groups "testers" \
+            --release-notes "SSW3401 Lab 1 automated release from commit $COMMIT_SHA"
+
+      - name: Clean up temporary credentials
+        if: always()
+        run: rm -f /tmp/firebase_creds.json
